@@ -4,7 +4,7 @@
 #include <SoftwareSerial.h>
 #include "WiFi.h"
 #include <AsyncTCP.h>
-#include <ESPAsyncWebServer.h>
+#include <ESPAsyncWebSrv.h>
 #include <WebSocketsServer_Generic.h>
 #include <SPIFFS.h>
 #include "credentials.h"
@@ -20,7 +20,7 @@ const char * password = "Your SSID password";
 #define MAX_BUF_SIZE 20
 #define RX_IN 14
 #define RX_MON 27
-#define TX_OUT 12
+#define TX_OUT 19
 #define LED_PIN 2
 
 //#define DEBUG
@@ -269,6 +269,7 @@ void setup()
   pinMode(RX_MON, INPUT);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setMinSecurity(WIFI_AUTH_WPA_PSK); 
   WiFi.begin(ssid, password);
   while (WiFi.waitForConnectResult() != WL_CONNECTED) {
     Serial.print(".");
@@ -317,8 +318,8 @@ void setup()
   webSocket.begin();
   webSocket.onEvent(onWebSocketEvent);
   
-  disableCore0WDT();   // disable watchdog timer for serial port handler
-   
+  //disableCore0WDT();   // disable watchdog timer for serial port handler
+
   // Now set up tasks to run independently.
   xTaskCreatePinnedToCore(
     readST
@@ -328,12 +329,14 @@ void setup()
     ,   3 // Priority, with 3 (config MAX_PRIORITIES - 1) being the highest, and 0 being the lowest.
     ,  NULL 
     ,  0);
+
 }
 
 
 void loop() // run over and over
 {
   webSocket.loop();
+  delay(1); // Add this line - allows WDT to reset
 }
 /*
  * Core 0 task handles reading data off the seatalk bus
@@ -353,7 +356,7 @@ void readST(void *pvParameters)
   uint16_t b;
   UBaseType_t uB;
   uint8_t stBuff[MAX_BUF_SIZE];
- uint32_t mS;
+  uint32_t mS;
   char b1[15];
   uint8_t u;
   uint16_t aveAWA[5] = {0,0,0,0,0};
@@ -375,12 +378,17 @@ void readST(void *pvParameters)
   
   while(true){
 
-    if(xQueueReceive(queue, &cmd, 0)){
+
+    if(xQueueReceive(queue, &cmd, pdMS_TO_TICKS(10))){
+      Serial.print("Received command from queue: ");
+      Serial.println(cmd);
       sendCMD(cmd);
     }
 
-    if (!mySerial.available())
+    if (!mySerial.available()) {
+      vTaskDelay(pdMS_TO_TICKS(1)); // Yield to other tasks
       continue;
+    }
 
     b = mySerial.read();
     if ((mySerial.readParity())){  // if parity set then this byte is a command byte
@@ -432,7 +440,7 @@ void readST(void *pvParameters)
         switch (stBuff[0]) {
 
           case 0x86 :
-            // autopilot command sentance
+            // autopilot command sentence
             Serial.print("Rxd  AP Command :");
             for(i = 0; i < 4; i++){
               Serial.print(stBuff[i], HEX);
@@ -736,6 +744,8 @@ void readST(void *pvParameters)
         working = false;
        }
      }
+  
+    vTaskDelay(pdMS_TO_TICKS(1));
    }
 }
 
@@ -765,6 +775,14 @@ void processNMEA(char *msg){
 
 void sendCMD(int cmd){
 
+Serial.print("sendCMD called with: ");
+Serial.println(cmd);
+  
+  if(cmd < 0 || cmd > 9){
+    Serial.println("Invalid command, ignoring");
+    return;
+  }
+
 uint8_t stCmd [10][4] = {
                 0x86, 0x21, 0x02, 0xfd,            // standby
                 0x86, 0x21, 0x05, 0xfa,            // -1
@@ -776,7 +794,7 @@ uint8_t stCmd [10][4] = {
                 0x86, 0x21, 0x21, 0xde,            // tack (-1 + -10)
                 0x86, 0x21, 0x03, 0xfc,            // track
                 0x86, 0x21, 0x22, 0xdd};           // tack (+1 + +10
-                
+  Serial.print("Sending command ");              
   switch(cmd){
     case 0 :
       Serial.println("Standby ");
@@ -816,13 +834,23 @@ uint8_t stCmd [10][4] = {
 }
 
 bool send2ST(uint8_t cmd[]){
+  Serial.print("Sending SeaTalk command: ");
+  for(int i = 0; i < 4; i++){
+    Serial.print(cmd[i], HEX);
+    Serial.print(" ");
+  }
+  Serial.println();
   CheckBus();
   digitalWrite(LED_PIN, HIGH );
   for( int i = 0; i < 4; i++){
     (i == 0) ? mySerial.write(cmd[i], SWSERIAL_PARITY_MARK) : mySerial.write(cmd[i], SWSERIAL_PARITY_SPACE);
+    Serial.print("Sent byte ");
+    Serial.println(i);
   }
-  delay(100);
+  delay(10);
   digitalWrite(LED_PIN, LOW);
+  Serial.println("Command sent successfully");
+  return true;
 }
 
 
@@ -833,6 +861,9 @@ void CheckBus ( void ){
     if(digitalRead(RX_MON) == 1 ){
       cX = 0;                         
     }    
-    delayMicroseconds(7);   
+    delayMicroseconds(7);
+    if (cX % 50 == 0) {
+      yield(); // Add yield every 70 microseconds
+    }   
   }
 }
